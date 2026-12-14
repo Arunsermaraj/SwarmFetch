@@ -68,3 +68,22 @@ def test_non_cors_uses_coordinator_fallback(app, monkeypatch):
         assert r.status_code == 200
         assert r.json()['mode'] == 'coordinator'
         assert not app.state['chunks']
+
+
+def test_torrent_requires_host_key_and_aria2(app, monkeypatch):
+    monkeypatch.setattr(app.shutil, 'which', lambda _: None)
+    with TestClient(app.app) as client:
+        assert client.post('/api/torrent', content=b'de').status_code == 401
+        response = client.post('/api/torrent', headers={'x-swarm-key': 'host-secret'}, content=b'de')
+        assert response.status_code == 503
+        assert 'aria2c' in response.json()['detail']
+
+
+def test_worker_progress_updates_speed_and_online(app, monkeypatch):
+    app.state = {'status': 'downloading', 'mode': 'distributed', 'chunks': [{'start': 0, 'end': 999, 'status': 'leased', 'expires': 9999999999, 'token': 'lease', 'worker': 'phone'}]}
+    headers = {'x-swarm-key': 'worker-secret', 'x-lease-token': 'lease'}
+    with TestClient(app.app) as client:
+        assert client.post('/api/progress/0', headers=headers, json={'bytes': 0}).status_code == 200
+        assert client.post('/api/progress/0', headers=headers, json={'bytes': 500}).status_code == 200
+    assert app.rates[0]['speed'] > 0
+    assert 'phone' in app.workers

@@ -5,6 +5,8 @@ import ipaddress
 import json
 import os
 import secrets
+import shutil
+import re
 import socket
 import time
 from pathlib import Path
@@ -29,6 +31,8 @@ app.mount('/static', StaticFiles(directory=ROOT / 'static'), name='static')
 lock = asyncio.Lock()
 state = None
 workers = {}
+rates = {}
+torrent_process = None
 
 
 def save():
@@ -152,6 +156,7 @@ async def start(body: Start, request: Request):
         if distributed and (size + chunk_bytes - 1) // chunk_bytes > 10000:
             raise HTTPException(400, 'Too many chunks; choose a larger chunk size')
         chunks = [{'start': i, 'end': min(i + chunk_bytes, size) - 1, 'status': 'pending', 'token': None, 'expires': 0} for i in range(0, size, chunk_bytes)] if distributed else []
+        rates.clear()
         state = dict(url=final_url, filename=name, size=size, etag=strong_etag, mode='distributed' if distributed else 'coordinator', status='downloading', chunks=chunks, checksum=body.checksum.lower(), digest='', error='', started=time.time(), bytes=0)
         with output.open('xb') as f:
             if distributed:
@@ -164,6 +169,7 @@ async def start(body: Start, request: Request):
 
 async def stream_download():
     global state
+    sample_time, sample_bytes = time.monotonic(), 0
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=15), trust_env=False, headers={'Accept-Encoding': 'identity'}) as client:
             r = await request_follow(client, 'GET', state['url'])
@@ -173,6 +179,10 @@ async def stream_download():
                 async for data in r.aiter_bytes():
                     f.write(data)
                     state['bytes'] += len(data)
+                    now = time.monotonic()
+                    if now - sample_time >= 1:
+                        rates['coordinator'] = dict(time=now, speed=(state['bytes'] - sample_bytes) / (now - sample_time))
+                        sample_time, sample_bytes = now, state['bytes']
                 f.flush()
                 os.fsync(f.fileno())
             await r.aclose()
@@ -197,6 +207,102 @@ async def finish():
     save()
 
 
+MAX_TORRENT_BYTES = 2 * 1024 * 1024
+
+
+@app.post('/api/torrent')
+async def start_torrent(request: Request):
+    global state
+    auth(request, True)
+    if not shutil.which('aria2c'):
+        raise HTTPException(503, 'aria2c was not found. Install aria2 and add it to PATH, then restart SwarmFetch.')
+    data = bytearray()
+    async for part in request.stream():
+        data.extend(part)
+        if len(data) > MAX_TORRENT_BYTES:
+            raise HTTPException(413, 'Torrent file exceeds 2 MiB')
+    if not data or data[:1] != b'd':
+        raise HTTPException(400, 'Invalid torrent file')
+    async with lock:
+        if state and state['status'] in ('downloading', 'verifying'):
+            raise HTTPException(409, 'A download is already active')
+        job = secrets.token_hex(12)
+        metadata = OUT / '.swarmfetch-torrents'
+        metadata.mkdir(exist_ok=True)
+        (metadata / (job + '.torrent')).write_bytes(data)
+        folder = 'torrent-' + job
+        (OUT / folder).mkdir()
+        rates.clear()
+        state = dict(url='', filename=folder, size=0, etag='', mode='torrent', status='downloading', chunks=[], checksum='', digest='', error='', started=time.time(), bytes=0, torrent_id=job)
+        save()
+        asyncio.create_task(run_torrent(job))
+        return {'mode': 'torrent', 'reason': 'aria2 downloads on the coordinator only; browser workers do not download torrent peers.'}
+
+
+async def run_torrent(job):
+    global torrent_process
+    process = None
+    rpc_secret = secrets.token_urlsafe(24)
+    # aria2 listens only on loopback and requires a fresh random RPC secret.
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    try:
+        process = await asyncio.create_subprocess_exec(
+            shutil.which('aria2c'), '--no-conf=true', '--enable-rpc=true',
+            '--rpc-listen-all=false', f'--rpc-listen-port={port}', f'--rpc-secret={rpc_secret}',
+            '--seed-time=0', '--continue=true', '--check-integrity=true',
+            '--allow-overwrite=false', '--auto-file-renaming=false',
+            '--file-allocation=none', '--summary-interval=0',
+            '--dir=' + str(OUT / ('torrent-' + job)),
+            str(OUT / '.swarmfetch-torrents' / (job + '.torrent')),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        torrent_process = process
+        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+            failures = 0
+            while process.returncode is None:
+                await asyncio.sleep(1)
+                try:
+                    response = await client.post(f'http://127.0.0.1:{port}/jsonrpc', json={'jsonrpc': '2.0', 'id': 'status', 'method': 'aria2.tellActive', 'params': ['token:' + rpc_secret, ['status', 'totalLength', 'completedLength', 'downloadSpeed', 'errorMessage']]})
+                    body = response.json()
+                    if 'result' not in body:
+                        raise ValueError('aria2 RPC unavailable')
+                    failures = 0
+                    items = body['result']
+                    if items:
+                        item = items[0]
+                        state['size'] = int(item.get('totalLength', 0))
+                        state['bytes'] = int(item.get('completedLength', 0))
+                        rates['torrent'] = dict(time=time.monotonic(), speed=int(item.get('downloadSpeed', 0)))
+                except (httpx.HTTPError, ValueError, KeyError):
+                    failures += 1
+                    if failures > 15:
+                        raise RuntimeError('Unable to contact aria2. Check the torrent and local RPC port.')
+            code = await process.wait()
+            if code != 0:
+                raise RuntimeError(f'aria2 exited with code {code}; check the torrent file and network.')
+            state['status'] = 'complete'
+            if state['size']:
+                state['bytes'] = state['size']
+            save()
+    except Exception as e:
+        state['status'], state['error'] = 'error', str(e)
+        save()
+    finally:
+        rates.pop('torrent', None)
+        if process and process.returncode is None:
+            process.terminate()
+            await process.wait()
+        torrent_process = None
+
+
+@app.on_event('shutdown')
+async def stop_torrent():
+    if torrent_process and torrent_process.returncode is None:
+        torrent_process.terminate()
+        await torrent_process.wait()
+
+
 @app.post('/api/resume')
 async def resume(request: Request):
     auth(request, True)
@@ -206,7 +312,12 @@ async def resume(request: Request):
         if not (OUT / state['filename']).exists():
             raise HTTPException(409, 'Output file is missing')
         state.update(status='downloading', error='')
-        if state['mode'] == 'coordinator':
+        if state['mode'] == 'torrent':
+            if not shutil.which('aria2c') or not (OUT / '.swarmfetch-torrents' / (state['torrent_id'] + '.torrent')).is_file():
+                state['status'] = 'paused'
+                raise HTTPException(409, 'aria2c or saved torrent metadata is missing')
+            asyncio.create_task(run_torrent(state['torrent_id']))
+        elif state['mode'] == 'coordinator':
             state['bytes'] = 0
             asyncio.create_task(stream_download())
         elif all(c['status'] == 'done' for c in state['chunks']):
@@ -227,7 +338,8 @@ async def claim(request: Request):
         now = time.time()
         for i, c in enumerate(state['chunks']):
             if c['status'] == 'pending' or (c['status'] == 'leased' and c['expires'] < now):
-                c.update(status='leased', token=secrets.token_urlsafe(24), expires=now + LEASE_SECONDS)
+                c.update(status='leased', token=secrets.token_urlsafe(24), expires=now + LEASE_SECONDS, worker=worker)
+                rates.pop(i, None)
                 save()
                 return {'task': {'id': i, 'start': c['start'], 'end': c['end'], 'url': state['url'], 'etag': state['etag'], 'size': state['size'], 'token': c['token']}}
         return {'task': None}
@@ -248,6 +360,25 @@ async def renew(i: int, request: Request):
     async with lock:
         c = lease(i, request.headers.get('x-lease-token', ''))
         c['expires'] = time.time() + LEASE_SECONDS
+        workers[c.get('worker', '')] = time.time()
+        return {'ok': True}
+
+
+@app.post('/api/progress/{i}')
+async def progress(i: int, request: Request):
+    auth(request)
+    data = await request.json()
+    async with lock:
+        c = lease(i, request.headers.get('x-lease-token', ''))
+        count = data.get('bytes')
+        if not isinstance(count, int) or isinstance(count, bool) or not 0 <= count <= c['end'] - c['start'] + 1:
+            raise HTTPException(400, 'Invalid progress')
+        now = time.monotonic()
+        old = rates.get(i)
+        speed = max(0, count - old['count']) / (now - old['time']) if old and old['token'] == c['token'] and now > old['time'] else 0
+        rates[i] = dict(count=count, time=now, speed=speed, token=c['token'])
+        c['expires'] = time.time() + LEASE_SECONDS
+        workers[c.get('worker', '')] = time.time()
         return {'ok': True}
 
 
@@ -283,6 +414,7 @@ async def upload(i: int, request: Request):
                     dest.write(data)
                 dest.flush()
                 os.fsync(dest.fileno())
+            rates.pop(i, None)
             c.update(status='done', token=None, expires=0, hash=h.hexdigest())
             state['bytes'] += count
             save()
@@ -300,7 +432,7 @@ async def status(request: Request):
     auth(request, True)
     if not state:
         return {'active': False, 'workers': 0}
-    return {'active': True, **{k: state[k] for k in ('filename', 'size', 'mode', 'status', 'error', 'bytes', 'digest', 'checksum', 'started')}, 'chunks': [c['status'] for c in state['chunks']], 'workers': sum(t > time.time() - 30 for t in workers.values())}
+    return {'active': True, **{k: state[k] for k in ('filename', 'size', 'mode', 'status', 'error', 'bytes', 'digest', 'checksum', 'started')}, 'chunks': [c['status'] for c in state['chunks']], 'workers': sum(t > time.time() - 60 for t in workers.values()), 'speed_bps': sum(v['speed'] for v in rates.values() if time.monotonic() - v['time'] < 5) if state['status'] == 'downloading' else 0}
 
 
 load()

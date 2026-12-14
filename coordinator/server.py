@@ -269,11 +269,23 @@ async def run_torrent(job):
                         raise ValueError('aria2 RPC unavailable')
                     failures = 0
                     items = body['result']
+                    if not items:
+                        stopped_response = await client.post(f'http://127.0.0.1:{port}/jsonrpc', json={'jsonrpc': '2.0', 'id': 'stopped', 'method': 'aria2.tellStopped', 'params': ['token:' + rpc_secret, 0, 10, ['status', 'totalLength', 'completedLength', 'errorMessage']]})
+                        stopped = stopped_response.json()
+                        if 'result' not in stopped:
+                            raise ValueError('aria2 RPC unavailable')
+                        items = stopped['result']
                     if items:
                         item = items[0]
                         state['size'] = int(item.get('totalLength', 0))
                         state['bytes'] = int(item.get('completedLength', 0))
                         rates['torrent'] = dict(time=time.monotonic(), speed=int(item.get('downloadSpeed', 0)))
+                        if item.get('status') == 'complete':
+                            state['status'] = 'complete'
+                            save()
+                            return
+                        if item.get('status') in ('error', 'removed'):
+                            raise RuntimeError(item.get('errorMessage') or 'aria2 could not complete the torrent')
                 except (httpx.HTTPError, ValueError, KeyError):
                     failures += 1
                     if failures > 15:
@@ -281,10 +293,7 @@ async def run_torrent(job):
             code = await process.wait()
             if code != 0:
                 raise RuntimeError(f'aria2 exited with code {code}; check the torrent file and network.')
-            state['status'] = 'complete'
-            if state['size']:
-                state['bytes'] = state['size']
-            save()
+            raise RuntimeError('aria2 exited before reporting a completed torrent')
     except Exception as e:
         state['status'], state['error'] = 'error', str(e)
         save()

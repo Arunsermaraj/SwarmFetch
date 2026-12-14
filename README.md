@@ -30,3 +30,12 @@ Open `http://localhost:8000` on the host. The terminal prints separate host and 
 The dashboard shows an approximate **live download speed**, not a general internet speed test. Browser-worker speed reflects recent data received by active workers; the completed MiB counter increases after each chunk is verified and uploaded. The value can briefly fall to zero between chunks, during verification/upload, or if a browser doesn't report streaming progress. Coordinator downloads and torrents show their own receive rate. Units are MiB/s, not Mbps.
 
 To download a `.torrent`, install **aria2** separately and ensure `aria2c` is on the coordinator's PATH before starting SwarmFetch. On Windows, obtain an official aria2 release from https://github.com/aria2/aria2/releases and add the folder containing `aria2c.exe` to PATH (then reopen the terminal); on Debian/Ubuntu use `sudo apt install aria2`, macOS `brew install aria2`, and Termux `pkg install aria2`. In the dashboard choose the `.torrent` file and click **Start torrent on coordinator**. Torrents use the coordinator's network connection, **not browser workers**. No magnet links or distributed browser torrenting are provided. Files go in a dedicated `downloads/torrent-...` folder; torrent metadata is saved in `downloads/.swarmfetch-torrents` for resume. After a coordinator restart, use **Resume interrupted**; aria2 checks the existing data. aria2 validates the torrent's piece hashes, which doesn't establish that the torrent itself is trustworthy. Torrents may contact peers, trackers and web seeds named in the file, including local network addresses; your IP address is visible to peers. Only use trusted torrent files on networks where this is permitted and download content you are authorized to use. Do not expose aria2's local RPC port or the SwarmFetch server to untrusted networks.
+
+### Local torrent integration test
+
+The optional integration test creates a temporary 2 MiB file, torrent, tracker and seeding peer on loopback, uploads the torrent through the API, and checks the downloaded file's SHA-256. It requires a real `aria2c`, `pytest`, and the Python `libtorrent` bindings; it does not contact a public swarm. For example on Linux/macOS:
+
+```sh
+pip install pytest libtorrent
+SWARMFETCH_TEST_ARIA2="$(command -v aria2c)" pytest -q tests/test_torrent_integration.py
+```

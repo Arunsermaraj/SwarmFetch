@@ -130,7 +130,6 @@ button:not(.secondary).is-loading::after {
   --sf-dur-base: 240ms;
 }
 
-/* 1. Fast brand reload curtain */
 .sf-curtain {
   position: fixed;
   inset: 0;
@@ -187,7 +186,6 @@ button:not(.secondary).is-loading::after {
   to { transform: scaleX(1); }
 }
 
-/* 2. Staggered page-reload entrance */
 main > header,
 main > .notice,
 main .card {
@@ -209,7 +207,6 @@ body.sf-ready main > .card.status { transition-delay: 120ms; }
 body.sf-ready main > .layout:nth-of-type(2) .card:nth-child(1) { transition-delay: 150ms; }
 body.sf-ready main > .layout:nth-of-type(2) .card:nth-child(2) { transition-delay: 180ms; }
 
-/* 3. Top hairline sync sweep + manual refresh button */
 .sf-top-sweep {
   position: fixed;
   top: 0;
@@ -261,7 +258,6 @@ body.sf-ready main > .layout:nth-of-type(2) .card:nth-child(2) { transition-dela
   to   { transform: rotate(360deg); }
 }
 
-/* 4. Initial load shimmer skeletons */
 .sf-skeleton-line,
 .sf-skeleton-row {
   position: relative;
@@ -292,7 +288,6 @@ body.sf-ready main > .layout:nth-of-type(2) .card:nth-child(2) { transition-dela
   100% { transform: translateX(100%); }
 }
 
-/* 5. Button pending spinner */
 button {
   position: relative;
   transition: transform var(--sf-dur-fast) var(--sf-ease-out), opacity var(--sf-dur-fast) var(--sf-ease-out);
@@ -327,7 +322,6 @@ button:not(.secondary).is-loading::after {
   to { transform: rotate(360deg); }
 }
 
-/* 6. Download & verification progress rail */
 .sf-progress-wrap {
   margin-top: 0;
   height: 0;
@@ -363,7 +357,6 @@ button:not(.secondary).is-loading::after {
   100% { transform: translateX(330%); }
 }
 
-/* 7. Active leased chunk & live telemetry pulse */
 .grid i.leased {
   animation: sf-pulse 1600ms var(--sf-ease-pulse) infinite;
 }
@@ -383,7 +376,6 @@ button:not(.secondary).is-loading::after {
   50%      { opacity: 0.42; }
 }
 
-/* 8. Queue & Library list rows */
 .sf-item-row {
   display: flex;
   justify-content: space-between;
@@ -419,7 +411,6 @@ button:not(.secondary).is-loading::after {
   border-color: rgba(248, 113, 113, 0.35);
 }
 
-/* 9. Accessibility: honor reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .sf-curtain {
     display: none;

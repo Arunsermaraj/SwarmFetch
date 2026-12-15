@@ -1,6 +1,44 @@
 const $=id=>document.getElementById(id);
 $('join').textContent=location.origin+'/worker';
 $('key').value=sessionStorage.getItem('hostKey')||'';
+let hasLoadedOnce=false;
+
+function triggerTopSweep(){
+  const el=$('sfTopSweep');
+  if(!el)return;
+  el.classList.remove('is-sweeping');
+  void el.offsetWidth;
+  el.classList.add('is-sweeping');
+}
+
+function showInitialSkeletons(){
+  const statusLine=document.createElement('div');
+  statusLine.className='sf-skeleton-line';
+  $('status').replaceChildren(statusLine);
+
+  const qSkel=document.createElement('div');
+  qSkel.className='sf-skeleton-row';
+  $('queueList').replaceChildren(qSkel);
+
+  const fSkel=document.createElement('div');
+  fSkel.className='sf-skeleton-row';
+  $('filesList').replaceChildren(fSkel);
+}
+
+(function initRefreshChoreography(){
+  const curtain=$('sfCurtain');
+  const reveal=()=>{
+    document.body.classList.add('sf-ready');
+    triggerTopSweep();
+    if(curtain){
+      curtain.classList.add('is-done');
+      setTimeout(()=>curtain.remove(),320);
+    }
+  };
+  setTimeout(reveal,220);
+  setTimeout(()=>{if(!document.body.classList.contains('sf-ready'))reveal();},650);
+  if($('key').value)showInitialSkeletons();
+})();
 
 function headers(){
   sessionStorage.setItem('hostKey',$('key').value);
@@ -36,7 +74,33 @@ $('queueDirect').onclick=async e=>{
 };
 $('resume').onclick=e=>action('/api/resume',{},e.currentTarget);
 $('cancel').onclick=e=>action('/api/cancel',{},e.currentTarget);
-$('key').oninput=poll;
+$('key').oninput=()=>{
+  if(!$('key').value){
+    hasLoadedOnce=false;
+    $('status').textContent='Enter your host key to view activity.';
+    $('workersList').replaceChildren();
+    $('queueList').replaceChildren();
+    $('filesList').replaceChildren();
+    $('grid').replaceChildren();
+    updateProgress(null);
+    return;
+  }
+  if(!hasLoadedOnce)showInitialSkeletons();
+  poll();
+};
+
+$('refreshNow').onclick=async e=>{
+  const btn=e.currentTarget;
+  btn.classList.remove('is-spinning');
+  void btn.offsetWidth;
+  btn.classList.add('is-spinning');
+  triggerTopSweep();
+  if(!$('key').value){
+    $('status').textContent='Enter your host key in 01 / CONTROL first.';
+    return;
+  }
+  await poll();
+};
 
 $('startYouTube').onclick=e=>action('/api/youtube',{url:$('youtubeUrl').value.trim(),chunk_mb:Number($('chunk').value),quality:$('youtubeQuality').value,subtitles:$('youtubeSubs').checked},e.currentTarget);
 $('queueYouTube').onclick=async e=>{
@@ -185,6 +249,7 @@ async function poll(){
     let r=await fetch('/api/status',{headers:headers()});
     if(!r.ok)throw Error('Invalid host key');
     let d=await r.json();
+    hasLoadedOnce=true;
     if(d.worker_url)$('join').textContent=d.worker_url;
     renderWorkers(d.worker_stats);
     renderQueue(d.queue);
@@ -207,8 +272,11 @@ async function poll(){
     $('status').replaceChildren(...nodes);
     $('grid').replaceChildren(...d.chunks.map(s=>{let e=document.createElement('i');e.className=s;e.title=s;return e}));
   }catch(e){
+    hasLoadedOnce=true;
     $('status').textContent=e.message;
     $('workersList').replaceChildren();
+    $('queueList').replaceChildren();
+    $('filesList').replaceChildren();
     updateProgress(null);
   }
 }

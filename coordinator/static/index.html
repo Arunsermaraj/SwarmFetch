@@ -4,9 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>SwarmFetch</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body>
+  <div id="sfCurtain" class="sf-curtain" aria-hidden="true">
+    <div class="sf-curtain-inner">
+      <small>LOCAL DOWNLOAD COORDINATOR</small>
+      <div class="sf-curtain-title">SwarmFetch <span>↗</span></div>
+      <div class="sf-curtain-track"><div class="sf-curtain-bar"></div></div>
+    </div>
+  </div>
+  <div id="sfTopSweep" class="sf-top-sweep" aria-hidden="true"></div>
+
   <main>
     <header>
       <div>
@@ -74,8 +83,15 @@
     </div>
 
     <section class="card status">
-      <div class="eyebrow">03 / ACTIVITY</div>
-      <h2>Download status</h2>
+      <div class="sf-card-head">
+        <div>
+          <div class="eyebrow">03 / ACTIVITY</div>
+          <h2>Download status</h2>
+        </div>
+        <button id="refreshNow" class="secondary sf-mini-btn sf-refresh-btn" type="button" title="Refresh status now">
+          <span class="sf-refresh-icon" aria-hidden="true">↻</span> Refresh
+        </button>
+      </div>
       <div id="status" class="muted">Enter your host key to view activity.</div>
       <div id="progressWrap" class="sf-progress-wrap" aria-hidden="true">
         <div id="progressBar" class="sf-progress-bar"></div>
@@ -107,6 +123,6 @@
 
     <footer>SWARMFETCH / PRIVATE LAN · NO SPEED GUARANTEE</footer>
   </main>
-  <script src="/static/host.js?v=6"></script>
+  <script src="/static/host.js?v=7"></script>
 </body>
 </html>

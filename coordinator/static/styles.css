@@ -1,1 +1,273 @@
+
 :root{color-scheme:dark;--bg:#0a1113;--card:#111d1e;--border:#263a39;--green:#b4ef6b;--muted:#93a8a1}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#ecf6ee;font:15px/1.5 system-ui,sans-serif}main{max-width:1100px;padding:48px 24px;margin:auto}.narrow{max-width:620px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:30px}h1{font-size:42px;letter-spacing:-2px;margin:4px 0}h1 span,.eyebrow{color:var(--green)}h2{font-size:22px;letter-spacing:-.5px;margin:8px 0 20px}small,.eyebrow,footer{font-size:11px;font-weight:700;letter-spacing:2px}p{color:var(--muted)}a{color:var(--green)}.notice{background:#26341c;color:#d6e6c5;border:1px solid #536b3d;border-radius:10px;padding:14px;margin-bottom:20px}.layout{display:grid;grid-template-columns:1.3fr 1fr;gap:20px}.card{border:1px solid var(--border);background:var(--card);border-radius:14px;padding:26px}.status{margin-top:20px;min-height:150px}label{display:block;font-size:13px;font-weight:600;margin:15px 0}input,select{display:block;margin-top:6px;width:100%;padding:12px;border:1px solid #38504c;border-radius:7px;background:#0b1616;color:#fff;font:inherit}button{background:var(--green);border:0;border-radius:7px;padding:13px 18px;color:#142208;font-weight:700;cursor:pointer}.secondary{background:#253938;color:#ecf6ee}.buttons{display:flex;gap:10px;flex-wrap:wrap}.muted{color:var(--muted);font-weight:400}code{display:block;word-break:break-all;background:#091413;padding:12px;border-radius:6px;color:var(--green)}.grid{display:flex;flex-wrap:wrap;gap:4px;margin-top:20px}.grid i{height:14px;width:14px;background:#40504c;border-radius:3px}.grid .leased{background:#e4bf68}.grid .done{background:var(--green)}footer{color:#5a7067;margin-top:30px}@media(max-width:700px){main{padding:24px 16px}.layout{grid-template-columns:1fr}h1{font-size:34px}header{align-items:start}}
+:root {
+  --sf-accent: #a3e635;
+  --sf-surface-track: rgba(255, 255, 255, 0.07);
+  --sf-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --sf-ease-pulse: cubic-bezier(0.4, 0, 0.6, 1);
+  --sf-dur-fast: 160ms;
+  --sf-dur-base: 240ms;
+}
+
+/* 1. Button pending spinner (GPU transform only, zero layout shift) */
+button {
+  position: relative;
+  transition: transform var(--sf-dur-fast) var(--sf-ease-out), opacity var(--sf-dur-fast) var(--sf-ease-out);
+}
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+button.is-loading {
+  pointer-events: none;
+  opacity: 0.85;
+  padding-right: 34px;
+}
+button.is-loading::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  border: 2px solid rgba(163, 230, 53, 0.25);
+  border-top-color: currentColor;
+  animation: sf-spin 650ms linear infinite;
+}
+button:not(.secondary).is-loading::after {
+  border-color: rgba(13, 19, 18, 0.25);
+  border-top-color: #0d1312;
+}
+
+@keyframes sf-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 2. Download & verification progress rail (scaleX + translateX only) */
+.sf-progress-wrap {
+  margin-top: 10px;
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--sf-surface-track);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity var(--sf-dur-base) var(--sf-ease-out), transform var(--sf-dur-base) var(--sf-ease-out);
+}
+.sf-progress-wrap.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.sf-progress-bar {
+  height: 100%;
+  width: 100%;
+  background: var(--sf-accent);
+  border-radius: 999px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform var(--sf-dur-base) var(--sf-ease-out);
+}
+.sf-progress-wrap.is-indeterminate .sf-progress-bar {
+  width: 32%;
+  transition: none;
+  animation: sf-indeterminate 1350ms var(--sf-ease-out) infinite;
+}
+
+@keyframes sf-indeterminate {
+  0%   { transform: translateX(-110%); }
+  100% { transform: translateX(330%); }
+}
+
+/* 3. Active leased chunk & live telemetry pulse */
+.grid i.leased {
+  animation: sf-pulse 1600ms var(--sf-ease-pulse) infinite;
+}
+.sf-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sf-accent);
+  margin-right: 7px;
+  vertical-align: middle;
+  animation: sf-pulse 1600ms var(--sf-ease-pulse) infinite;
+}
+
+@keyframes sf-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.42; }
+}
+
+/* 4. Accessibility: honor reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .sf-progress-wrap,
+  .sf-progress-bar {
+    transition: none;
+  }
+  button.is-loading::after,
+  .grid i.leased,
+  .sf-live-dot {
+    animation: none;
+  }
+  .sf-progress-wrap.is-indeterminate .sf-progress-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+    transform: scaleX(1);
+  }
+}
+/* === SWARMFETCH MOTION START === */
+:root {
+  --sf-accent: #a3e635;
+  --sf-surface-track: rgba(255, 255, 255, 0.07);
+  --sf-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --sf-ease-pulse: cubic-bezier(0.4, 0, 0.6, 1);
+  --sf-dur-fast: 160ms;
+  --sf-dur-base: 240ms;
+}
+
+button {
+  position: relative;
+  transition: transform var(--sf-dur-fast) var(--sf-ease-out), opacity var(--sf-dur-fast) var(--sf-ease-out);
+}
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+button.is-loading {
+  pointer-events: none;
+  opacity: 0.85;
+  padding-right: 34px;
+}
+button.is-loading::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  margin-top: -6.5px;
+  border-radius: 50%;
+  border: 2px solid rgba(163, 230, 53, 0.25);
+  border-top-color: currentColor;
+  animation: sf-spin 650ms linear infinite;
+}
+button:not(.secondary).is-loading::after {
+  border-color: rgba(13, 19, 18, 0.25);
+  border-top-color: #0d1312;
+}
+
+@keyframes sf-spin {
+  to { transform: rotate(360deg); }
+}
+
+.sf-progress-wrap {
+  margin-top: 0;
+  height: 0;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--sf-surface-track);
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity var(--sf-dur-base) var(--sf-ease-out), height var(--sf-dur-fast) var(--sf-ease-out), margin-top var(--sf-dur-fast) var(--sf-ease-out);
+}
+.sf-progress-wrap.is-visible {
+  margin-top: 10px;
+  height: 4px;
+  opacity: 1;
+}
+.sf-progress-bar {
+  height: 100%;
+  width: 100%;
+  background: var(--sf-accent);
+  border-radius: 999px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform var(--sf-dur-base) var(--sf-ease-out);
+}
+.sf-progress-wrap.is-indeterminate .sf-progress-bar {
+  width: 32%;
+  transition: none;
+  animation: sf-indeterminate 1350ms var(--sf-ease-out) infinite;
+}
+
+@keyframes sf-indeterminate {
+  0%   { transform: translateX(-110%); }
+  100% { transform: translateX(330%); }
+}
+
+.grid i.leased {
+  animation: sf-pulse 1600ms var(--sf-ease-pulse) infinite;
+}
+.sf-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sf-accent);
+  margin-right: 7px;
+  vertical-align: middle;
+  animation: sf-pulse 1600ms var(--sf-ease-pulse) infinite;
+}
+
+@keyframes sf-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.42; }
+}
+
+.sf-item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.9rem;
+}
+.sf-item-meta {
+  min-width: 0;
+  flex: 1;
+}
+.sf-item-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sf-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sf-mini-btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  margin: 0;
+}
+.sf-danger-btn {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button,
+  .sf-progress-wrap,
+  .sf-progress-bar {
+    transition: none;
+  }
+  button.is-loading::after,
+  .grid i.leased,
+  .sf-live-dot {
+    animation: none;
+  }
+  .sf-progress-wrap.is-indeterminate .sf-progress-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+    transform: scaleX(1);
+  }
+}
+/* === SWARMFETCH MOTION END === */

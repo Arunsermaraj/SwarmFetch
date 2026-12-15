@@ -1,1 +1,112 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SwarmFetch</title><link rel="stylesheet" href="/static/styles.css"></head><body><main><header><div><small>LOCAL DOWNLOAD COORDINATOR</small><h1>SwarmFetch <span>↗</span></h1><p>Bring your devices together. Download with clarity.</p></div><a href="/worker">Open worker ↗</a></header><div class="notice">Use only on a trusted private LAN. HTTP traffic and access codes are not encrypted.</div><div class="layout"><section class="card"><div class="eyebrow">01 / CONTROL</div><h2>Start a download</h2><label>Host control key<input id="key" type="password" placeholder="Printed in coordinator terminal"></label><label>Source URL<input id="url" type="url" placeholder="https://example.com/file.zip"></label><label>Publisher SHA-256 <span class="muted">optional, recommended</span><input id="checksum" placeholder="64-character checksum"></label><label>Chunk size<select id="chunk"><option value="16">16 MiB</option><option value="32" selected>32 MiB</option><option value="64">64 MiB</option></select></label><div class="buttons"><button id="start">Start download ↗</button><button id="resume" class="secondary">Resume interrupted</button></div><p id="message" class="muted"></p><hr><h2>Or download a YouTube video</h2><label>YouTube video URL<input id="youtubeUrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></label><button id="startYouTube" class="secondary">Try shared 5.1 download ↗</button><p class="muted">Requires FFmpeg, ffprobe and connected browser workers. Only genuine 5.1 tracks and compatible streams are accepted; many videos will not work. Up to 1080p video, saved as MKV. Only download videos you are permitted to use.</p></section><section class="card"><div class="eyebrow">02 / CONNECT</div><h2>Join the swarm</h2><p>Open this address on each phone connected to the same network, then enter the worker join code printed in the terminal.</p><code id="join"></code><img src="/api/qr" alt="QR code for worker page" width="150" height="150" style="margin-top:16px;border-radius:6px"><p class="muted">Keep the page open and the screen awake. Browser workers require a CORS-enabled, range-capable source.</p></section></div><section class="card status"><div class="eyebrow">03 / ACTIVITY</div><h2>Download status</h2><div id="status" class="muted">Enter your host key to view activity.</div><div id="grid" class="grid"></div></section><footer>SWARMFETCH / PRIVATE LAN · NO SPEED GUARANTEE</footer></main><script src="/static/host.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SwarmFetch</title>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <small>LOCAL DOWNLOAD COORDINATOR</small>
+        <h1>SwarmFetch <span>↗</span></h1>
+        <p>Bring your devices together. Download with clarity.</p>
+      </div>
+      <a href="/worker">Open worker ↗</a>
+    </header>
+
+    <div class="notice">Use only on a trusted private LAN. HTTP traffic and access codes are not encrypted.</div>
+
+    <div class="layout">
+      <section class="card">
+        <div class="eyebrow">01 / CONTROL</div>
+        <h2>Start a download</h2>
+        <label>Host control key<input id="key" type="password" placeholder="Printed in coordinator terminal"></label>
+        <label>Source URL<input id="url" type="url" placeholder="https://example.com/file.zip"></label>
+        <label>Publisher SHA-256 <span class="muted">optional, recommended</span><input id="checksum" placeholder="64-character checksum"></label>
+        <label>Chunk size
+          <select id="chunk">
+            <option value="16">16 MiB</option>
+            <option value="32" selected>32 MiB</option>
+            <option value="64">64 MiB</option>
+          </select>
+        </label>
+        <div class="buttons">
+          <button id="start">Start download ↗</button>
+          <button id="queueDirect" class="secondary">+ Add to queue</button>
+          <button id="resume" class="secondary">Resume interrupted</button>
+          <button id="cancel" class="secondary">Cancel</button>
+        </div>
+        <p id="message" class="muted"></p>
+
+        <hr>
+
+        <h2>Or download a YouTube video</h2>
+        <label>YouTube video URL<input id="youtubeUrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></label>
+        <label>Quality / Format
+          <select id="youtubeQuality">
+            <option value="1080" selected>1080p Full HD (MKV)</option>
+            <option value="720">720p HD (MKV)</option>
+            <option value="480">480p Standard (MKV)</option>
+            <option value="audio">Audio Only (M4A)</option>
+          </select>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
+          <input id="youtubeSubs" type="checkbox" style="width:auto;margin:0">Embed English subtitles (when available)
+        </label>
+        <div class="buttons" style="margin-top:12px">
+          <button id="startYouTube" class="secondary">Download YouTube video ↗</button>
+          <button id="queueYouTube" class="secondary">+ Add to queue</button>
+        </div>
+        <p class="muted">Requires FFmpeg and ffprobe. Prefers 5.1 surround audio when available, otherwise falls back to stereo. Only download videos you are permitted to use.</p>
+      </section>
+
+      <section class="card">
+        <div class="eyebrow">02 / CONNECT</div>
+        <h2>Join the swarm</h2>
+        <p>Open this address on each phone connected to the same network, then enter the worker join code printed in the terminal.</p>
+        <code id="join"></code>
+        <img src="/api/qr" alt="QR code for worker page" width="150" height="150" style="margin-top:16px;border-radius:6px">
+        <p class="muted">Keep the page open and the screen awake. Browser workers require a CORS-enabled, range-capable source.</p>
+      </section>
+    </div>
+
+    <section class="card status">
+      <div class="eyebrow">03 / ACTIVITY</div>
+      <h2>Download status</h2>
+      <div id="status" class="muted">Enter your host key to view activity.</div>
+      <div id="progressWrap" class="sf-progress-wrap" aria-hidden="true">
+        <div id="progressBar" class="sf-progress-bar"></div>
+      </div>
+      <div id="workersList" style="margin-top:12px;display:grid;gap:8px"></div>
+      <div id="grid" class="grid"></div>
+    </section>
+
+    <div class="layout" style="margin-top:20px">
+      <section class="card">
+        <div class="eyebrow">04 / QUEUE</div>
+        <h2>Download queue</h2>
+        <p class="muted">Paste multiple file or YouTube links (one per line) to queue them automatically using your selected quality and chunk settings.</p>
+        <textarea id="batchUrls" rows="3" placeholder="https://example.com/archive.zip&#10;https://www.youtube.com/watch?v=..." style="width:100%;box-sizing:border-box;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);border-radius:6px;color:inherit;padding:10px;font:inherit;resize:vertical"></textarea>
+        <div class="buttons" style="margin-top:10px">
+          <button id="addBatch" class="secondary">Queue all links ↗</button>
+          <button id="clearQueue" class="secondary">Clear queue</button>
+        </div>
+        <div id="queueList" style="margin-top:12px;display:grid;gap:8px"></div>
+      </section>
+
+      <section class="card">
+        <div class="eyebrow">05 / LIBRARY</div>
+        <h2>Finished files</h2>
+        <p class="muted">Completed downloads saved in your local downloads folder.</p>
+        <div id="filesList" style="margin-top:12px;display:grid;gap:8px"></div>
+      </section>
+    </div>
+
+    <footer>SWARMFETCH / PRIVATE LAN · NO SPEED GUARANTEE</footer>
+  </main>
+  <script src="/static/host.js?v=6"></script>
+</body>
+</html>

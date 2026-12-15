@@ -7,10 +7,11 @@ import os
 import secrets
 import shutil
 import re
+import sys
 import socket
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, parse_qs
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -32,7 +33,6 @@ lock = asyncio.Lock()
 state = None
 workers = {}
 rates = {}
-torrent_process = None
 
 
 def save():
@@ -207,109 +207,134 @@ async def finish():
     save()
 
 
-MAX_TORRENT_BYTES = 2 * 1024 * 1024
+class YouTubeStart(BaseModel):
+    url: str = Field(max_length=4096)
+    chunk_mb: int = Field(default=16, ge=1, le=64)
 
 
-@app.post('/api/torrent')
-async def start_torrent(request: Request):
+def canonical_youtube_url(url):
+    p = urlparse(url)
+    if p.scheme != 'https' or p.username or p.password or p.port or p.hostname not in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'):
+        raise ValueError('Enter a public HTTPS YouTube video URL')
+    if p.hostname == 'youtu.be':
+        video_id = p.path.strip('/')
+    elif p.path == '/watch':
+        values = parse_qs(p.query).get('v', [])
+        video_id = values[0] if len(values) == 1 else ''
+    elif p.path.startswith('/shorts/'):
+        video_id = p.path[len('/shorts/'):]
+    else:
+        video_id = ''
+    if not re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+        raise ValueError('Enter a single YouTube video URL, not a playlist')
+    return 'https://www.youtube.com/watch?v=' + video_id
+
+
+async def youtube_formats(url):
+    # Run an isolated resolver without loading user config, cookies or playlists.
+    proc = await asyncio.create_subprocess_exec(sys.executable, '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--no-cache-dir', '--skip-download', '--no-warnings', '--dump-single-json', '--', url, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), 90)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise ValueError('YouTube lookup timed out')
+    if proc.returncode != 0:
+        raise ValueError('Unable to resolve this video without login or DRM; YouTube may block automated access')
+    try:
+        result = json.loads(output)
+        if not isinstance(result, dict) or result.get('_type') in ('playlist', 'multi_video') or result.get('is_live'):
+            raise ValueError('Only individual, non-live videos are supported')
+        return result.get('formats', [])
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ValueError('Could not read YouTube format information') from e
+
+
+async def browser_stream(client, candidates):
+    for fmt in candidates[:8]:
+        url = fmt.get('url', '')
+        if not isinstance(url, str) or not url.startswith('https://') or fmt.get('protocol') not in ('https', 'http'):
+            continue
+        try:
+            r = await request_follow(client, 'GET', url, headers={'Range': 'bytes=0-0', 'Origin': 'http://swarmfetch.invalid'})
+            headers, code, final = r.headers, r.status_code, str(r.url)
+            await r.aclose()
+            match = re.fullmatch(r'bytes 0-0/([0-9]+)', headers.get('content-range', ''))
+            etag = headers.get('etag', '')
+            expose = {x.strip().lower() for x in headers.get('access-control-expose-headers', '').split(',')}
+            if code == 206 and match and int(match.group(1)) > 0 and etag.startswith('"') and etag.endswith('"') and headers.get('access-control-allow-origin') == '*' and (('*' in expose) or {'etag', 'content-range'} <= expose):
+                return {'url': final, 'size': int(match.group(1)), 'etag': etag}
+        except (ValueError, httpx.HTTPError):
+            continue
+    raise ValueError('No stream was compatible with phone workers (range, CORS, exposed headers and strong ETag required)')
+
+
+@app.post('/api/youtube')
+async def start_youtube(body: YouTubeStart, request: Request):
     global state
     auth(request, True)
-    if not shutil.which('aria2c'):
-        raise HTTPException(503, 'aria2c was not found. Install aria2 and add it to PATH, then restart SwarmFetch.')
-    data = bytearray()
-    async for part in request.stream():
-        data.extend(part)
-        if len(data) > MAX_TORRENT_BYTES:
-            raise HTTPException(413, 'Torrent file exceeds 2 MiB')
-    if not data or data[:1] != b'd':
-        raise HTTPException(400, 'Invalid torrent file')
+    try:
+        url = canonical_youtube_url(body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        raise HTTPException(503, 'Install FFmpeg and ffprobe and add them to PATH before starting SwarmFetch')
     async with lock:
         if state and state['status'] in ('downloading', 'verifying'):
             raise HTTPException(409, 'A download is already active')
-        job = secrets.token_hex(12)
-        metadata = OUT / '.swarmfetch-torrents'
-        metadata.mkdir(exist_ok=True)
-        (metadata / (job + '.torrent')).write_bytes(data)
-        folder = 'torrent-' + job
+        try:
+            formats = await youtube_formats(url)
+            videos = [f for f in formats if isinstance(f, dict) and f.get('vcodec') not in (None, 'none') and f.get('acodec') == 'none' and f.get('height') and f['height'] <= 1080 and not f.get('has_drm')]
+            audios = [f for f in formats if isinstance(f, dict) and f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none') and f.get('audio_channels') == 6 and not f.get('has_drm')]
+            if not audios:
+                raise ValueError('No genuine 5.1 (six-channel) audio track was found. No stereo fallback was used.')
+            if not videos:
+                raise ValueError('No separate non-DRM video stream up to 1080p is available')
+            videos.sort(key=lambda f: (f.get('height') or 0, f.get('tbr') or 0), reverse=True)
+            audios.sort(key=lambda f: f.get('abr') or 0, reverse=True)
+            async with httpx.AsyncClient(timeout=30, trust_env=False, headers={'Accept-Encoding': 'identity'}) as client:
+                video = await browser_stream(client, videos)
+                audio = await browser_stream(client, audios)
+        except (ValueError, httpx.HTTPError, OSError) as e:
+            raise HTTPException(400, str(e))
+        folder = 'youtube-' + secrets.token_hex(8)
+        chunk_bytes = body.chunk_mb * 1024 * 1024
+        chunks = []
+        for track, stream in (('video', video), ('audio', audio)):
+            for start in range(0, stream['size'], chunk_bytes):
+                chunks.append({'start': start, 'end': min(start + chunk_bytes, stream['size']) - 1, 'status': 'pending', 'token': None, 'expires': 0, 'track': track})
+        if len(chunks) > 10000:
+            raise HTTPException(400, 'Too many chunks')
         (OUT / folder).mkdir()
+        for name, stream in (('video', video), ('audio', audio)):
+            with (OUT / folder / (name + '.part')).open('xb') as f:
+                f.truncate(stream['size'])
         rates.clear()
-        state = dict(url='', filename=folder, size=0, etag='', mode='torrent', status='downloading', chunks=[], checksum='', digest='', error='', started=time.time(), bytes=0, torrent_id=job)
+        state = dict(url='', filename=folder, size=video['size'] + audio['size'], etag='', mode='youtube-shared', status='downloading', chunks=chunks, checksum='', digest='', error='', started=time.time(), bytes=0, streams={'video': video, 'audio': audio})
         save()
-        asyncio.create_task(run_torrent(job))
-        return {'mode': 'torrent', 'reason': 'aria2 downloads on the coordinator only; browser workers do not download torrent peers.'}
+        return {'mode': 'youtube-shared', 'reason': 'Waiting for compatible browser workers. 5.1 is verified after assembly; no stereo fallback.'}
 
 
-async def run_torrent(job):
-    global torrent_process
-    process = None
-    rpc_secret = secrets.token_urlsafe(24)
-    # aria2 listens only on loopback and requires a fresh random RPC secret.
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+async def finish_youtube():
     try:
-        process = await asyncio.create_subprocess_exec(
-            shutil.which('aria2c'), '--no-conf=true', '--enable-rpc=true',
-            '--rpc-listen-all=false', f'--rpc-listen-port={port}', f'--rpc-secret={rpc_secret}',
-            '--seed-time=0', '--continue=true', '--check-integrity=true',
-            '--allow-overwrite=false', '--auto-file-renaming=false',
-            '--file-allocation=none', '--summary-interval=0',
-            '--dir=' + str(OUT / ('torrent-' + job)),
-            str(OUT / '.swarmfetch-torrents' / (job + '.torrent')),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        torrent_process = process
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            failures = 0
-            while process.returncode is None:
-                await asyncio.sleep(1)
-                try:
-                    response = await client.post(f'http://127.0.0.1:{port}/jsonrpc', json={'jsonrpc': '2.0', 'id': 'status', 'method': 'aria2.tellActive', 'params': ['token:' + rpc_secret, ['status', 'totalLength', 'completedLength', 'downloadSpeed', 'errorMessage']]})
-                    body = response.json()
-                    if 'result' not in body:
-                        raise ValueError('aria2 RPC unavailable')
-                    failures = 0
-                    items = body['result']
-                    if not items:
-                        stopped_response = await client.post(f'http://127.0.0.1:{port}/jsonrpc', json={'jsonrpc': '2.0', 'id': 'stopped', 'method': 'aria2.tellStopped', 'params': ['token:' + rpc_secret, 0, 10, ['status', 'totalLength', 'completedLength', 'errorMessage']]})
-                        stopped = stopped_response.json()
-                        if 'result' not in stopped:
-                            raise ValueError('aria2 RPC unavailable')
-                        items = stopped['result']
-                    if items:
-                        item = items[0]
-                        state['size'] = int(item.get('totalLength', 0))
-                        state['bytes'] = int(item.get('completedLength', 0))
-                        rates['torrent'] = dict(time=time.monotonic(), speed=int(item.get('downloadSpeed', 0)))
-                        if item.get('status') == 'complete':
-                            state['status'] = 'complete'
-                            save()
-                            return
-                        if item.get('status') in ('error', 'removed'):
-                            raise RuntimeError(item.get('errorMessage') or 'aria2 could not complete the torrent')
-                except (httpx.HTTPError, ValueError, KeyError):
-                    failures += 1
-                    if failures > 15:
-                        raise RuntimeError('Unable to contact aria2. Check the torrent and local RPC port.')
-            code = await process.wait()
-            if code != 0:
-                raise RuntimeError(f'aria2 exited with code {code}; check the torrent file and network.')
-            raise RuntimeError('aria2 exited before reporting a completed torrent')
+        state['status'] = 'verifying'
+        save()
+        folder = OUT / state['filename']
+        tmp = folder / 'merged.tmp.mkv'
+        proc = await asyncio.create_subprocess_exec(shutil.which('ffmpeg'), '-nostdin', '-y', '-v', 'error', '-i', str(folder / 'video.part'), '-i', str(folder / 'audio.part'), '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', str(tmp), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        if await proc.wait() != 0:
+            raise ValueError('FFmpeg could not combine the video and audio streams')
+        probe = await asyncio.create_subprocess_exec(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels,channel_layout', '-of', 'json', str(tmp), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        output, _ = await probe.communicate()
+        stream = json.loads(output)['streams'][0] if not probe.returncode else {}
+        if stream.get('channels') != 6 or stream.get('channel_layout') not in ('5.1', '5.1(side)'):
+            raise ValueError('The assembled audio channel layout could not be verified as 5.1')
+        os.replace(tmp, folder / 'video-5.1.mkv')
+        state['status'] = 'complete'
+        save()
     except Exception as e:
         state['status'], state['error'] = 'error', str(e)
         save()
-    finally:
-        rates.pop('torrent', None)
-        if process and process.returncode is None:
-            process.terminate()
-            await process.wait()
-        torrent_process = None
-
-
-@app.on_event('shutdown')
-async def stop_torrent():
-    if torrent_process and torrent_process.returncode is None:
-        torrent_process.terminate()
-        await torrent_process.wait()
 
 
 @app.post('/api/resume')
@@ -322,10 +347,14 @@ async def resume(request: Request):
             raise HTTPException(409, 'Output file is missing')
         state.update(status='downloading', error='')
         if state['mode'] == 'torrent':
-            if not shutil.which('aria2c') or not (OUT / '.swarmfetch-torrents' / (state['torrent_id'] + '.torrent')).is_file():
+            state['status'] = 'paused'
+            raise HTTPException(409, 'Torrent support has been removed. Existing files were not deleted.')
+        if state['mode'] == 'youtube-shared':
+            if not all((OUT / state['filename'] / (track + '.part')).is_file() for track in ('video', 'audio')):
                 state['status'] = 'paused'
-                raise HTTPException(409, 'aria2c or saved torrent metadata is missing')
-            asyncio.create_task(run_torrent(state['torrent_id']))
+                raise HTTPException(409, 'YouTube staging files are missing')
+            if all(c['status'] == 'done' for c in state['chunks']):
+                asyncio.create_task(finish_youtube())
         elif state['mode'] == 'coordinator':
             state['bytes'] = 0
             asyncio.create_task(stream_download())
@@ -342,7 +371,7 @@ async def claim(request: Request):
     worker = str(data.get('worker', 'worker'))[:40]
     async with lock:
         workers[worker] = time.time()
-        if not state or state['status'] != 'downloading' or state['mode'] != 'distributed':
+        if not state or state['status'] != 'downloading' or state['mode'] not in ('distributed', 'youtube-shared'):
             return {'task': None}
         now = time.time()
         for i, c in enumerate(state['chunks']):
@@ -350,7 +379,8 @@ async def claim(request: Request):
                 c.update(status='leased', token=secrets.token_urlsafe(24), expires=now + LEASE_SECONDS, worker=worker)
                 rates.pop(i, None)
                 save()
-                return {'task': {'id': i, 'start': c['start'], 'end': c['end'], 'url': state['url'], 'etag': state['etag'], 'size': state['size'], 'token': c['token']}}
+                stream = state['streams'][c['track']] if state['mode'] == 'youtube-shared' else state
+                return {'task': {'id': i, 'start': c['start'], 'end': c['end'], 'url': stream['url'], 'etag': stream['etag'], 'size': stream['size'], 'token': c['token']}}
         return {'task': None}
 
 
@@ -417,7 +447,8 @@ async def upload(i: int, request: Request):
             raise HTTPException(400, 'Chunk length or SHA-256 mismatch')
         async with lock:
             c = lease(i, token)
-            with (OUT / state['filename']).open('r+b') as dest, tmp.open('rb') as src:
+            destination = OUT / state['filename'] / (c['track'] + '.part') if state['mode'] == 'youtube-shared' else OUT / state['filename']
+            with destination.open('r+b') as dest, tmp.open('rb') as src:
                 dest.seek(c['start'])
                 for data in iter(lambda: src.read(1024 * 1024), b''):
                     dest.write(data)
@@ -430,7 +461,7 @@ async def upload(i: int, request: Request):
             if all(x['status'] == 'done' for x in state['chunks']):
                 state['status'] = 'verifying'
                 save()
-                asyncio.create_task(finish())
+                asyncio.create_task(finish_youtube() if state['mode'] == 'youtube-shared' else finish())
         return {'ok': True}
     finally:
         tmp.unlink(missing_ok=True)

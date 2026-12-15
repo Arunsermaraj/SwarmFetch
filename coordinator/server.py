@@ -142,7 +142,6 @@ async def start(body: Start, request: Request):
                 size = int(content_range.split('/')[-1]) if code == 206 and content_range.startswith('bytes 0-0/') else 0
                 etag = headers.get('etag', '')
                 strong_etag = etag if etag and not etag.startswith('W/') else ''
-                # Browsers must be able to read Content-Range to validate every response.
                 expose = headers.get('access-control-expose-headers', '').lower().split(',')
                 cors = headers.get('access-control-allow-origin') == '*' and (set(['content-range', 'etag']).issubset({x.strip() for x in expose}) or '*' in [x.strip() for x in expose])
                 distributed = bool(size and strong_etag and cors)
@@ -231,7 +230,6 @@ def canonical_youtube_url(url):
 
 
 async def youtube_formats(url):
-    # Run an isolated resolver without loading user config, cookies or playlists.
     proc = await asyncio.create_subprocess_exec(sys.executable, '-m', 'yt_dlp', '--ignore-config', '--no-playlist', '--no-cache-dir', '--skip-download', '--no-warnings', '--dump-single-json', '--', url, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
         output, _ = await asyncio.wait_for(proc.communicate(), 90)
@@ -251,7 +249,7 @@ async def youtube_formats(url):
 
 
 async def browser_stream(client, candidates):
-    for fmt in candidates[:8]:
+    for fmt in candidates[:12]:
         url = fmt.get('url', '')
         if not isinstance(url, str) or not url.startswith('https://') or fmt.get('protocol') not in ('https', 'http'):
             continue
@@ -261,12 +259,99 @@ async def browser_stream(client, candidates):
             await r.aclose()
             match = re.fullmatch(r'bytes 0-0/([0-9]+)', headers.get('content-range', ''))
             etag = headers.get('etag', '')
+            strong_etag = etag if etag.startswith('"') and etag.endswith('"') else ''
             expose = {x.strip().lower() for x in headers.get('access-control-expose-headers', '').split(',')}
-            if code == 206 and match and int(match.group(1)) > 0 and etag.startswith('"') and etag.endswith('"') and headers.get('access-control-allow-origin') == '*' and (('*' in expose) or {'etag', 'content-range'} <= expose):
-                return {'url': final, 'size': int(match.group(1)), 'etag': etag}
+            origin_ok = headers.get('access-control-allow-origin') in ('*', 'http://swarmfetch.invalid')
+            if code == 206 and match and int(match.group(1)) > 0 and origin_ok and (('*' in expose) or ('content-range' in expose)):
+                return {'url': final, 'size': int(match.group(1)), 'etag': strong_etag}
         except (ValueError, httpx.HTTPError):
             continue
-    raise ValueError('No stream was compatible with phone workers (range, CORS, exposed headers and strong ETag required)')
+    raise ValueError('No stream was compatible with phone workers')
+
+
+async def download_youtube_coordinator(url, folder):
+    global state
+    parsed_bytes = 0
+    parsed_total = 0
+    completed_stream_bytes = 0
+    last_stream_bytes = 0
+    last_stream_total = 0
+
+    async def poll_progress():
+        sample_time = time.monotonic()
+        sample_bytes = 0
+        while True:
+            await asyncio.sleep(0.8)
+            if not state or state.get('status') != 'downloading':
+                break
+            folder_path = OUT / folder
+            if not folder_path.exists():
+                continue
+            disk_bytes = sum(p.stat().st_size for p in folder_path.iterdir() if p.is_file() and '.part' in p.name)
+            current_bytes = max(parsed_bytes, disk_bytes)
+            now = time.monotonic()
+            if now > sample_time:
+                speed = max(0.0, (current_bytes - sample_bytes) / (now - sample_time))
+                rates['coordinator'] = dict(time=now, speed=speed)
+                sample_time, sample_bytes = now, current_bytes
+            state['bytes'] = current_bytes
+            if parsed_total >= current_bytes and parsed_total > 0:
+                state['size'] = parsed_total
+
+    poll_task = asyncio.create_task(poll_progress())
+    try:
+        out_tpl = str(OUT / folder / 'video.%(ext)s')
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, '-m', 'yt_dlp',
+            '--ignore-config', '--no-playlist', '--no-cache-dir', '--newline',
+            '--progress-template', 'download:PROG:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s',
+            '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b',
+            '--merge-output-format', 'mkv',
+            '-o', out_tpl, '--', url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            text = line.decode('utf-8', errors='ignore').strip()
+            if text.startswith('PROG:'):
+                parts = text.split(':')
+                if len(parts) >= 4:
+                    try:
+                        dl = int(float(parts[1])) if parts[1] not in ('NA', 'None', '') else 0
+                        tot = int(float(parts[2])) if parts[2] not in ('NA', 'None', '') else (int(float(parts[3])) if parts[3] not in ('NA', 'None', '') else 0)
+                        if dl < last_stream_bytes and last_stream_bytes > 0:
+                            completed_stream_bytes += last_stream_total or last_stream_bytes
+                        last_stream_bytes = dl
+                        if tot > 0:
+                            last_stream_total = tot
+                        parsed_bytes = completed_stream_bytes + dl
+                        if tot > 0:
+                            parsed_total = completed_stream_bytes + tot
+                    except ValueError:
+                        pass
+        if await proc.wait() != 0:
+            raise ValueError('YouTube blocked the download on this PC')
+        files = [p for p in (OUT / folder).iterdir() if p.is_file() and not p.name.endswith('.part')]
+        if not files:
+            raise ValueError('Downloaded video file was not created')
+        total = sum(p.stat().st_size for p in files)
+        rates.clear()
+        state['bytes'] = total
+        state['size'] = total
+        state['status'] = 'complete'
+        save()
+    except Exception as e:
+        rates.clear()
+        state['status'], state['error'] = 'error', str(e)
+        save()
+    finally:
+        poll_task.cancel()
+        try:
+            await poll_task
+        except asyncio.CancelledError:
+            pass
 
 
 @app.post('/api/youtube')
@@ -285,18 +370,22 @@ async def start_youtube(body: YouTubeStart, request: Request):
         try:
             formats = await youtube_formats(url)
             videos = [f for f in formats if isinstance(f, dict) and f.get('vcodec') not in (None, 'none') and f.get('acodec') == 'none' and f.get('height') and f['height'] <= 1080 and not f.get('has_drm')]
-            audios = [f for f in formats if isinstance(f, dict) and f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none') and f.get('audio_channels') == 6 and not f.get('has_drm')]
-            if not audios:
-                raise ValueError('No genuine 5.1 (six-channel) audio track was found. No stereo fallback was used.')
-            if not videos:
-                raise ValueError('No separate non-DRM video stream up to 1080p is available')
+            audios = [f for f in formats if isinstance(f, dict) and f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none') and not f.get('has_drm')]
+            if not audios or not videos:
+                raise ValueError('No separate non-DRM video/audio streams available')
             videos.sort(key=lambda f: (f.get('height') or 0, f.get('tbr') or 0), reverse=True)
-            audios.sort(key=lambda f: f.get('abr') or 0, reverse=True)
+            audios.sort(key=lambda f: (1 if f.get('audio_channels') == 6 else 0, f.get('audio_channels') or 0, f.get('abr') or 0), reverse=True)
             async with httpx.AsyncClient(timeout=30, trust_env=False, headers={'Accept-Encoding': 'identity'}) as client:
                 video = await browser_stream(client, videos)
                 audio = await browser_stream(client, audios)
-        except (ValueError, httpx.HTTPError, OSError) as e:
-            raise HTTPException(400, str(e))
+        except (ValueError, httpx.HTTPError, OSError):
+            folder = 'youtube-' + secrets.token_hex(8)
+            (OUT / folder).mkdir()
+            rates.clear()
+            state = dict(url=url, filename=folder, size=0, etag='', mode='youtube-coordinator', status='downloading', chunks=[], checksum='', digest='', error='', started=time.time(), bytes=0)
+            save()
+            asyncio.create_task(download_youtube_coordinator(url, folder))
+            return {'mode': 'youtube-coordinator', 'reason': 'YouTube blocked phone workers for this video; downloading directly on PC.'}
         folder = 'youtube-' + secrets.token_hex(8)
         chunk_bytes = body.chunk_mb * 1024 * 1024
         chunks = []
@@ -312,7 +401,7 @@ async def start_youtube(body: YouTubeStart, request: Request):
         rates.clear()
         state = dict(url='', filename=folder, size=video['size'] + audio['size'], etag='', mode='youtube-shared', status='downloading', chunks=chunks, checksum='', digest='', error='', started=time.time(), bytes=0, streams={'video': video, 'audio': audio})
         save()
-        return {'mode': 'youtube-shared', 'reason': 'Waiting for compatible browser workers. 5.1 is verified after assembly; no stereo fallback.'}
+        return {'mode': 'youtube-shared', 'reason': 'Waiting for compatible browser workers.'}
 
 
 async def finish_youtube():
@@ -326,10 +415,13 @@ async def finish_youtube():
             raise ValueError('FFmpeg could not combine the video and audio streams')
         probe = await asyncio.create_subprocess_exec(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=channels,channel_layout', '-of', 'json', str(tmp), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         output, _ = await probe.communicate()
-        stream = json.loads(output)['streams'][0] if not probe.returncode else {}
-        if stream.get('channels') != 6 or stream.get('channel_layout') not in ('5.1', '5.1(side)'):
-            raise ValueError('The assembled audio channel layout could not be verified as 5.1')
-        os.replace(tmp, folder / 'video-5.1.mkv')
+        streams = json.loads(output).get('streams', []) if not probe.returncode else []
+        stream = streams[0] if streams else {}
+        channels = stream.get('channels') or 0
+        if channels < 1:
+            raise ValueError('The assembled audio stream could not be verified')
+        out_name = 'video-5.1.mkv' if channels == 6 and stream.get('channel_layout') in ('5.1', '5.1(side)') else 'video.mkv'
+        os.replace(tmp, folder / out_name)
         state['status'] = 'complete'
         save()
     except Exception as e:
@@ -355,6 +447,8 @@ async def resume(request: Request):
                 raise HTTPException(409, 'YouTube staging files are missing')
             if all(c['status'] == 'done' for c in state['chunks']):
                 asyncio.create_task(finish_youtube())
+        elif state['mode'] == 'youtube-coordinator':
+            asyncio.create_task(download_youtube_coordinator(state['url'], state['filename']))
         elif state['mode'] == 'coordinator':
             state['bytes'] = 0
             asyncio.create_task(stream_download())
@@ -426,7 +520,6 @@ async def upload(i: int, request: Request):
     auth(request)
     token = request.headers.get('x-lease-token', '')
     claimed_hash = request.headers.get('x-chunk-sha256', '')
-    # Stream into a bounded temporary file, then recheck the lease before writing.
     async with lock:
         c = lease(i, token)
         expected = c['end'] - c['start'] + 1

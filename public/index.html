@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SwarmFetch — Multi-Device LAN Download Coordinator</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-page="host">
+  <div id="sfCurtain" class="sf-curtain" aria-hidden="true">
+    <div class="sf-curtain-inner">
+      <small>LOCAL DOWNLOAD COORDINATOR</small>
+      <div class="sf-curtain-title">SwarmFetch <span>↗</span></div>
+      <div class="sf-curtain-track"><div class="sf-curtain-bar"></div></div>
+    </div>
+  </div>
+  <div id="sfTopSweep" class="sf-top-sweep" aria-hidden="true"></div>
+
+  <main>
+    <header>
+      <div>
+        <small>LOCAL DOWNLOAD COORDINATOR · PORTFOLIO DEMO</small>
+        <h1>SwarmFetch <span>↗</span></h1>
+        <p>Bring your devices together. Download with clarity.</p>
+      </div>
+      <div style="display:flex;gap:14px;align-items:center">
+        <a href="https://github.com/Arunsermaraj/SwarmFetch" target="_blank" rel="noopener">GitHub Repo ↗</a>
+        <a href="/worker" target="_blank" rel="noopener">Open worker ↗</a>
+      </div>
+    </header>
+
+    <div class="notice">
+      <span><strong>Interactive Cloud Preview:</strong> Simulating 3 LAN nodes (~1.2 MiB/s per-device cap). Run <code>python coordinator/server.py</code> locally for real byte-range &amp; YouTube downloads.</span>
+    </div>
+
+    <div class="layout">
+      <section class="card">
+        <div class="eyebrow">01 / CONTROL</div>
+        <h2>Start a download</h2>
+        <label>Host control key (demo pre-filled)<input id="key" type="text" value="DEMO-HOST-2026"></label>
+        <label>Source URL<input id="url" type="url" value="https://releases.ubuntu.com/24.04/ubuntu-24.04.1-desktop-amd64.iso"></label>
+        <label>Publisher SHA-256 <span class="muted">optional, recommended</span><input id="checksum" value="e240e4b801f7bb68c20d1356b60968ad0c98a47817b4db1c8120059b492b9f5d"></label>
+        <label>Chunk size
+          <select id="chunk">
+            <option value="16">16 MiB</option>
+            <option value="32" selected>32 MiB</option>
+            <option value="64">64 MiB</option>
+          </select>
+        </label>
+        <div class="buttons">
+          <button id="start">Start download ↗</button>
+          <button id="queueDirect" class="secondary">+ Add to queue</button>
+          <button id="resume" class="secondary">Resume interrupted</button>
+          <button id="cancel" class="secondary">Cancel</button>
+        </div>
+        <p id="message" class="muted"></p>
+
+        <hr>
+
+        <h2>Or download a YouTube video</h2>
+        <label>YouTube video URL<input id="youtubeUrl" type="url" value="https://www.youtube.com/watch?v=aqz-KE-bpKQ"></label>
+        <label>Quality / Format
+          <select id="youtubeQuality">
+            <option value="1080" selected>1080p Full HD (MKV)</option>
+            <option value="720">720p HD (MKV)</option>
+            <option value="480">480p Standard (MKV)</option>
+            <option value="audio">Audio Only (M4A)</option>
+          </select>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
+          <input id="youtubeSubs" type="checkbox" checked style="width:auto;margin:0">Embed English subtitles (when available)
+        </label>
+        <div class="buttons" style="margin-top:12px">
+          <button id="startYouTube" class="secondary">Download YouTube video ↗</button>
+          <button id="queueYouTube" class="secondary">+ Add to queue</button>
+        </div>
+        <p class="muted">Uses <code>yt-dlp</code>, FFmpeg, and ffprobe locally. Prefers 5.1 surround audio when available, otherwise falls back to stereo.</p>
+      </section>
+
+      <section class="card">
+        <div class="eyebrow">02 / CONNECT</div>
+        <h2>Join the swarm</h2>
+        <p>Open this address on each phone connected to the same network, then enter the worker join code (<strong>SWARM-7429</strong> in this demo).</p>
+        <code id="join"></code>
+        <div class="qr-box" title="Worker pairing preview">
+          <svg width="132" height="132" viewBox="0 0 21 21" shape-rendering="crispEdges" aria-label="QR code for worker page">
+            <rect width="21" height="21" fill="#ffffff"/>
+            <path fill="#0d1312" d="M0,0h7v7h-7zM1,1v5h5v-5zM2,2h3v3h-3zM14,0h7v7h-7zM15,1v5h5v-5zM16,2h3v3h-3zM0,14h7v7h-7zM1,15v5h5v-5zM2,16h3v3h-3zM8,1h2v1h-2zM11,2h2v2h-2zM9,4h2v2h-2zM8,7h5v2h-5zM1,8h4v2h-4zM6,9h2v3h-2zM10,10h3v3h-3zM15,8h4v2h-4zM14,11h3v2h-3zM18,12h3v3h-3zM8,14h3v2h-3zM12,15h2v3h-2zM9,17h2v4h-2zM15,16h5v2h-5zM14,19h4v2h-4z"/>
+          </svg>
+          <span>SCAN OR OPEN /WORKER</span>
+        </div>
+        <p class="muted" style="margin-top:12px">Tip: Click <a href="/worker" target="_blank" rel="noopener">Open worker ↗</a> in a second browser tab to watch live chunk verification sync with this dashboard.</p>
+      </section>
+    </div>
+
+    <section class="card status">
+      <div class="sf-card-head">
+        <div>
+          <div class="eyebrow">03 / ACTIVITY</div>
+          <h2>Download status</h2>
+        </div>
+        <button id="refreshNow" class="secondary sf-mini-btn sf-refresh-btn" type="button" title="Refresh status now">
+          <span class="sf-refresh-icon" aria-hidden="true">↻</span> Refresh
+        </button>
+      </div>
+      <div id="status" class="muted">Initializing demo telemetry...</div>
+      <div id="progressWrap" class="sf-progress-wrap" aria-hidden="true">
+        <div id="progressBar" class="sf-progress-bar"></div>
+      </div>
+      <div id="workersList" style="margin-top:12px;display:grid;gap:8px"></div>
+      <div id="grid" class="grid"></div>
+    </section>
+
+    <div class="layout" style="margin-top:20px">
+      <section class="card">
+        <div class="eyebrow">04 / QUEUE</div>
+        <h2>Download queue</h2>
+        <p class="muted">Paste multiple file or YouTube links (one per line) to queue them sequentially.</p>
+        <textarea id="batchUrls" rows="3" placeholder="https://example.com/dataset-part2.tar.gz&#10;https://www.youtube.com/watch?v=dQw4w9WgXcQ"></textarea>
+        <div class="buttons" style="margin-top:10px">
+          <button id="addBatch" class="secondary">Queue all links ↗</button>
+          <button id="clearQueue" class="secondary">Clear queue</button>
+        </div>
+        <div id="queueList" style="margin-top:12px;display:grid;gap:8px"></div>
+      </section>
+
+      <section class="card">
+        <div class="eyebrow">05 / LIBRARY</div>
+        <h2>Finished files</h2>
+        <p class="muted">Completed downloads verified by SHA-256 and assembled at exact byte offsets.</p>
+        <div id="filesList" style="margin-top:12px;display:grid;gap:8px"></div>
+      </section>
+    </div>
+
+    <footer>SWARMFETCH · PYTHON FASTAPI + ZERO-INSTALL MOBILE WORKERS · BUILT BY ARUN SERMARAJ</footer>
+  </main>
+  <script src="/demo.js"></script>
+</body>
+</html>

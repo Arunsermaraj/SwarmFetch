@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SwarmFetch Worker</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body data-page="worker">
+  <div id="sfTopSweep" class="sf-top-sweep" aria-hidden="true"></div>
+  <main style="max-width:620px">
+    <header>
+      <div>
+        <small>MOBILE BROWSER WORKER · DEMO</small>
+        <h1>SwarmFetch <span>Worker</span></h1>
+        <p>Zero-install byte-range fetcher with client-side SHA-256 verification.</p>
+      </div>
+      <a href="/">← Host dashboard</a>
+    </header>
+
+    <section class="card">
+      <div class="eyebrow">PAIR DEVICE</div>
+      <h2>Contribute bandwidth to the swarm</h2>
+      <label>Device label<input id="deviceName" value="Phone 1 (Mobile Browser)"></label>
+      <label>Worker join code<input id="joinCode" value="SWARM-7429"></label>
+      <div class="buttons">
+        <button id="toggleWorker">Pause worker</button>
+        <button id="triggerBurst" class="secondary">Start sample swarm job ↗</button>
+      </div>
+      <p id="workerStatus" class="muted" style="margin-top:14px">Connected to coordinator · Ready for byte-range leases.</p>
+      <div id="workerLog" style="margin-top:12px;display:grid;gap:6px"></div>
+    </section>
+
+    <footer>KEEP SCREEN AWAKE · DIRECT BYTE-OFFSET ASSEMBLY</footer>
+  </main>
+  <script src="/demo.js"></script>
+</body>
+</html>

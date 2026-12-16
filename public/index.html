@@ -82,7 +82,7 @@
         <h2>Join the swarm</h2>
         <p>Open this address on each phone connected to the same network, then enter the worker join code (<strong>SWARM-7429</strong> in this demo).</p>
         <code id="join"></code>
-        <div class="qr-box" title="Worker pairing preview">
+        <div class="qr-box" id="qrBox" title="Scan to open worker page">
           <svg width="132" height="132" viewBox="0 0 21 21" shape-rendering="crispEdges" aria-label="QR code for worker page">
             <rect width="21" height="21" fill="#ffffff"/>
             <path fill="#0d1312" d="M0,0h7v7h-7zM1,1v5h5v-5zM2,2h3v3h-3zM14,0h7v7h-7zM15,1v5h5v-5zM16,2h3v3h-3zM0,14h7v7h-7zM1,15v5h5v-5zM2,16h3v3h-3zM8,1h2v1h-2zM11,2h2v2h-2zM9,4h2v2h-2zM8,7h5v2h-5zM1,8h4v2h-4zM6,9h2v3h-2zM10,10h3v3h-3zM15,8h4v2h-4zM14,11h3v2h-3zM18,12h3v3h-3zM8,14h3v2h-3zM12,15h2v3h-2zM9,17h2v4h-2zM15,16h5v2h-5zM14,19h4v2h-4z"/>
@@ -134,6 +134,7 @@
 
     <footer>SWARMFETCH · PYTHON FASTAPI + ZERO-INSTALL MOBILE WORKERS · BUILT BY ARUN SERMARAJ</footer>
   </main>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <script src="/demo.js"></script>
 </body>
 </html>

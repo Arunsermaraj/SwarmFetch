@@ -245,7 +245,25 @@ function downloadReceipt(file) {
   a.remove();
 }
 
+function renderLiveQr() {
+  const box = $('qrBox');
+  if (!box || typeof window.qrcode !== 'function') return;
+  const qr = window.qrcode(0, 'M');
+  qr.addData(location.origin + '/worker');
+  qr.make();
+  const n = qr.getModuleCount();
+  let d = '';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (qr.isDark(r, c)) d += `M${c},${r}h1v1h-1z`;
+    }
+  }
+  const oldSvg = box.querySelector('svg');
+  if (oldSvg) oldSvg.outerHTML = `<svg width="144" height="144" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges" aria-label="QR code for worker page"><rect width="${n}" height="${n}" fill="#ffffff"/><path fill="#0d1312" d="${d}"/></svg>`;
+}
+
 function initHostPage() {
+  renderLiveQr();
   $('join').textContent = location.origin + '/worker';
   const mb = n => (n / 1048576).toFixed(1);
 
